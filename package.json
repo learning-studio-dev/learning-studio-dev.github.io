@@ -1,0 +1,1 @@
+{"name":"learning-studio","version":"5.18.0","private":true,"scripts":{"start":"node server.js"},"engines":{"node":">=20"}}
