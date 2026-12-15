@@ -1,6 +1,6 @@
 {
-  "name": "english-learning-studio",
-  "version": "5.0.0",
+  "name": "learning-studio",
+  "version": "5.18.0",
   "private": true,
   "scripts": {
     "start": "node server.js"
