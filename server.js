@@ -72,7 +72,7 @@ async function handle(req,res,b){try{
  const r=route.slice(5);if(method==='GET'){
  if(r==='status')return json(res,{name:!restricted(a)&&!ipBanned(i)?a.name:null,ipBanned:ipBanned(i)});
  if(r==='profiles')return json(res,Object.values(db.accounts).filter(v=>admin||(!ipBanned(i)&&((!v.rankHidden&&!restricted(v))||v.id===a?.id))).map(v=>publicProfile(v,v.id===a?.id&&!restricted(a)&&!ipBanned(i))));
- if(['state/grammar','state/application','state/german'].includes(r)){active();return json(res,{value:a.states?.[r.slice(6)]||null})}fail('Nicht gefunden.',404)}
+ if(['state/grammar','state/application','state/german','state/gw'].includes(r)){active();return json(res,{value:a.states?.[r.slice(6)]||null})}fail('Nicht gefunden.',404)}
  if(r==='admin/login'){rate('admin:'+i,6);if(!valid(b.password,adminAuth))fail('Falsches Developer-Passwort.',403);fresh(res,token,a?.id,!!session?.remember,Date.now()+15*60000);return json(res,{ok:true})}
  if(r==='admin/logout'){if(session)session.adminUntil=0;return json(res,{ok:true})}
  if(r==='logout'){if(forget(token))save();res.setHeader('Set-Cookie','els_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'+(secureCookie?'; Secure':''));return json(res,{ok:true})}
@@ -84,7 +84,7 @@ async function handle(req,res,b){try{
  else if(r==='admin/delete'){delete db.accounts[x.id];invalidate(x)}else fail('Nicht gefunden.',404);save();return json(res,{ok:true})}
  active();
  if(r==='progress'){if(!Array.isArray(b.earned)||b.earned.length>75)fail('Ungültige Punkte.');const allowed=id=>typeof id==='string'&&(/^g(?:[0-9]|[12][0-9]|3[0-4])$/.test(id)||/^a[0-3]-\d+$/.test(id)&&Number(id.split('-')[1])<[10,11,6,13][Number(id[1])]);a.earned=[...new Set(b.earned.filter(allowed))];for(const k of ['lexTrainer','customTasks'])if(b[k]&&typeof b[k]==='object')a[k]=b[k];save();return json(res,{ok:true})}
- if(['state/grammar','state/application','state/german'].includes(r)){if(typeof b.value!=='string'||b.value.length>1_000_000)fail('Ungültiger Spielstand.');try{JSON.parse(b.value)}catch{fail('Ungültiger Spielstand.')}a.states??={};a.states[r.slice(6)]=b.value;save();return json(res,{ok:true})}
+ if(['state/grammar','state/application','state/german','state/gw'].includes(r)){if(typeof b.value!=='string'||b.value.length>1_000_000)fail('Ungültiger Spielstand.');try{JSON.parse(b.value)}catch{fail('Ungültiger Spielstand.')}a.states??={};a.states[r.slice(6)]=b.value;save();return json(res,{ok:true})}
  if(r==='account/edit'||r==='account/delete'){rate('edit:'+i,10);if(!valid(r==='account/edit'?b.current:b.password,a.auth))fail('Aktuelles Passwort ist falsch.',403);if(r==='account/delete'){delete db.accounts[a.id];invalidate(a);save();return json(res,{ok:true})}if(b.kind==='name'){const n=nameCheck(b.newName);if(find(n)&&find(n)!==a)fail('Benutzername bereits vergeben.');a.name=n}else if(b.kind==='password'){a.auth=hash(passwordCheck(b.password));invalidate(a);fresh(res,token,a.id,!!session?.remember)}else fail('Ungültige Aktion.');save();return json(res,{name:a.name})}
  fail('Nicht gefunden.',404)
  }catch(e){if(!e.status)console.error('Interner Anfragefehler.');return json(res,{error:e.status?e.message:'Interner Serverfehler.'},e.status||500)}}
@@ -121,7 +121,7 @@ const server=http.createServer(async(req,res)=>{
  try{
   const route=new URL(req.url,'http://localhost').pathname;
   res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','SAMEORIGIN');
-  if(route==='/health'&&req.method==='GET'){res.setHeader('Access-Control-Allow-Origin','*');return json(res,{app:'english-learning-studio',api:1,version:'5.19',storage:pool?'postgres':'local'})}
+  if(route==='/health'&&req.method==='GET'){res.setHeader('Access-Control-Allow-Origin','*');return json(res,{app:'english-learning-studio',api:1,version:'5.36',storage:pool?'postgres':'local'})}
   if(route==='/'&&req.method==='GET')return reply(res,200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'},fs.readFileSync(path.join(__dirname,'public',staticFiles[route])));
   if(!route.startsWith('/api/')&&!Object.hasOwn(staticFiles,route))fail('Nicht gefunden.',404);
   if(route.startsWith('/api/')&&req.headers['x-studio-storage']!=='1')fail('Ungültige Anfrage.',403);
@@ -133,4 +133,4 @@ const server=http.createServer(async(req,res)=>{
 });
 server.requestTimeout=30000;
 setInterval(()=>{const t=Date.now();for(const [k,v] of limits)if(t-v.t>60000)limits.delete(k)},60000).unref();
-initializeStorage().then(()=>server.listen(port,host,()=>console.log('Learning Studio 5.19: http://'+host+':'+port+' · '+(pool?'PostgreSQL':'lokaler Test')))).catch(()=>{console.error('Datenspeicher konnte nicht initialisiert werden. DATABASE_URL und Verbindung prüfen.');process.exit(1)});
+initializeStorage().then(()=>server.listen(port,host,()=>console.log('Learning Studio 5.36: http://'+host+':'+port+' · '+(pool?'PostgreSQL':'lokaler Test')))).catch(()=>{console.error('Datenspeicher konnte nicht initialisiert werden. DATABASE_URL und Verbindung prüfen.');process.exit(1)});
