@@ -19,6 +19,9 @@ function normalizeState(d){
  if(!d||!d.accounts||typeof d.accounts!=='object'||Array.isArray(d.accounts)||!Array.isArray(d.bans)||!/^[a-f0-9]{64}$/.test(d.ipSecret||''))throw Error('Ungültiger Datenspeicher');
  d.sessions??={};
  if(typeof d.sessions!=='object'||Array.isArray(d.sessions))throw Error('Ungültiger Sitzungsspeicher');
+ d.gwConfig??={assignments:[],updatedAt:0};
+ if(!d.gwConfig||!Array.isArray(d.gwConfig.assignments))throw Error('Ungültige GW-Konfiguration');
+ d.gwConfig.assignments=d.gwConfig.assignments.filter(x=>x&&typeof x==='object'&&typeof x.id==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x.date)&&['0','1','2','all','cum1','cum2'].includes(String(x.round))&&typeof x.enabled==='boolean'&&Array.isArray(x.accountIds)).map(x=>({...x,round:String(x.round),accountIds:[...new Set(x.accountIds.filter(v=>typeof v==='string'))],updatedAt:Number(x.updatedAt)||0}));
  if(d.remembered){for(const [k,v] of Object.entries(d.remembered))if(v.accountId&&d.accounts[v.accountId])d.sessions[k]??={...v,remember:true,adminUntil:0};delete d.remembered}
  return d;
 }
@@ -47,6 +50,21 @@ const adminAuth=hash(dev);const limits=new Map();const lifetime=86400000*7;const
 function hash(password){const salt=crypto.randomBytes(16).toString('hex');return {salt,hash:crypto.pbkdf2Sync(password,Buffer.from(salt,'hex'),600000,32,'sha256').toString('hex')}}
 function valid(p,a){if(typeof p!=='string'||p.length>256||!a)return false;return crypto.timingSafeEqual(Buffer.from(a.hash,'hex'),crypto.pbkdf2Sync(p,Buffer.from(a.salt,'hex'),600000,32,'sha256'))}
 const canonical=n=>String(n||'').trim().normalize('NFC').toLowerCase();const find=n=>Object.values(db.accounts).find(a=>canonical(a.name)===canonical(n));
+const gwRounds=new Set(['0','1','2','all','cum1','cum2']);
+const gwDate=/^\d{4}-\d{2}-\d{2}$/;
+function gwConfigFor(a){
+ const byDate=new Map();
+ for(const x of db.gwConfig.assignments){if(x.accountIds.length&&(!a||!x.accountIds.includes(a.id)))continue;const old=byDate.get(x.date+'|'+x.round);if(!old||x.updatedAt>=old.updatedAt)byDate.set(x.date+'|'+x.round,x)}
+ return [...byDate.values()].sort((x,y)=>x.date.localeCompare(y.date)||x.round.localeCompare(y.round)).map(x=>({date:x.date,round:x.round,enabled:x.enabled,updatedAt:x.updatedAt}));
+}
+function gwAdminConfig(){return db.gwConfig.assignments.slice().sort((a,b)=>b.updatedAt-a.updatedAt).map(x=>({...x,userNames:x.accountIds.map(id=>db.accounts[id]?.name).filter(Boolean)}));}
+function gwAssignmentBody(b){
+ if(!gwDate.test(String(b.date||''))||Number.isNaN(Date.parse(String(b.date)+'T00:00:00Z')))fail('Ungültiges GW-Datum.');
+ const round=String(b.round||'');if(!gwRounds.has(round))fail('Ungültige GW-Runde.');if(typeof b.enabled!=='boolean')fail('Freigabe muss true oder false sein.');
+ const names=Array.isArray(b.users)?b.users.filter(v=>typeof v==='string').slice(0,200):[];const accountIds=[];
+ for(const name of names){const x=find(name);if(!x)fail('Konto nicht gefunden: '+name);if(!accountIds.includes(x.id))accountIds.push(x.id)}
+ return {date:String(b.date),round,enabled:b.enabled,accountIds};
+}
 function nameCheck(n){if(!nameAllowed(n))fail('Dieser Benutzername ist nicht erlaubt.');if(typeof n!=='string'||n.length>40||!/[\p{L}\p{N}]/u.test(n)||!/^[-\p{L}\p{M}\p{N} ._'’]+$/u.test(n))fail('Ungültiger Benutzername.');return n.trim().normalize('NFC')}
 function passwordCheck(p){if(typeof p!=='string'||p.length<8||p.length>256)fail('Passwort: 8–256 Zeichen.');return p}
 function ip(req){let a=req.socket.remoteAddress||'';if(process.env.TRUST_ONE_PROXY==='1'){const f=String(req.headers['x-forwarded-for']||'').split(',').map(s=>s.trim()).filter(Boolean);if(f.length&&require('node:net').isIP(f.at(-1)))a=f.at(-1)}return crypto.createHmac('sha256',secret).update(a.replace(/^::ffff:/,'')).digest('hex')}
@@ -72,11 +90,14 @@ async function handle(req,res,b){try{
  const r=route.slice(5);if(method==='GET'){
  if(r==='status')return json(res,{name:!restricted(a)&&!ipBanned(i)?a.name:null,ipBanned:ipBanned(i)});
  if(r==='profiles')return json(res,Object.values(db.accounts).filter(v=>admin||(!ipBanned(i)&&((!v.rankHidden&&!restricted(v))||v.id===a?.id))).map(v=>publicProfile(v,v.id===a?.id&&!restricted(a)&&!ipBanned(i))));
+ if(r==='gw/config'){active();return json(res,{rules:gwConfigFor(a),version:1})}
+ if(r==='admin/gw'){needAdmin();return json(res,{assignments:gwAdminConfig(),users:Object.values(db.accounts).map(v=>({name:v.name,id:v.id})).sort((x,y)=>x.name.localeCompare(y.name))})}
  if(['state/grammar','state/application','state/german','state/gw'].includes(r)){active();return json(res,{value:a.states?.[r.slice(6)]||null})}fail('Nicht gefunden.',404)}
  if(r==='admin/login'){rate('admin:'+i,6);if(!valid(b.password,adminAuth))fail('Falsches Developer-Passwort.',403);fresh(res,token,a?.id,!!session?.remember,Date.now()+15*60000);return json(res,{ok:true})}
  if(r==='admin/logout'){if(session)session.adminUntil=0;return json(res,{ok:true})}
  if(r==='logout'){if(forget(token))save();res.setHeader('Set-Cookie','els_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'+(secureCookie?'; Secure':''));return json(res,{ok:true})}
  if(r==='login'||r==='register'){if(ipBanned(i))fail('Diese IP-Adresse wurde gesperrt.',403);rate('auth:'+i,12);const n=nameCheck(b.name);let x=find(n);if(r==='register'){if(x)fail('Benutzername bereits vergeben.');passwordCheck(b.password);x={id:crypto.randomUUID(),name:n,auth:hash(b.password),earned:[],lastIp:i};db.accounts[x.id]=x}else{if(!x||!valid(b.password,x.auth))fail('Benutzername oder Passwort falsch.',403);if(restricted(x))fail('Dieses Konto wurde gesperrt.',403);x.lastIp=i}save();fresh(res,token,x.id,!!b.remember);return json(res,{name:x.name})}
+ if(r==='admin/gw'){needAdmin();const action=String(b.action||'set');if(action==='delete'){const id=String(b.id||'');const before=db.gwConfig.assignments.length;db.gwConfig.assignments=db.gwConfig.assignments.filter(x=>x.id!==id);if(before===db.gwConfig.assignments.length)fail('GW-Regel nicht gefunden.',404);db.gwConfig.updatedAt=Date.now();save();return json(res,{ok:true})}if(action!=='set')fail('Ungültige GW-Aktion.');const spec=gwAssignmentBody(b);const id=crypto.randomUUID();db.gwConfig.assignments=db.gwConfig.assignments.filter(x=>!(x.date===spec.date&&x.round===spec.round&&JSON.stringify(x.accountIds)===JSON.stringify(spec.accountIds)));db.gwConfig.assignments.push({id,...spec,updatedAt:Date.now()});db.gwConfig.updatedAt=Date.now();save();return json(res,{ok:true,id})}
  if(r.startsWith('admin/')){needAdmin();const x=find(b.name);if(!x)fail('Konto nicht gefunden.',404);
  if(r==='admin/ip'){if(!x.lastIp)fail('Keine IP für dieses Konto bekannt.');if(b.locked===true){if(!ipBanned(x.lastIp))db.bans.push(x.lastIp)}else if(b.locked===false)db.bans=db.bans.filter(v=>v!==x.lastIp);else fail('Ungültige Aktion.');save();return json(res,{ok:true})}
  if(r==='admin/rank'){if(b.value===null)delete x.rankOverride;else if(typeof b.value==='string'&&/^(∞|\d{1,100})$/.test(b.value))x.rankOverride=b.value;else fail('Ungültige Punkte.')}
@@ -121,7 +142,7 @@ const server=http.createServer(async(req,res)=>{
  try{
   const route=new URL(req.url,'http://localhost').pathname;
   res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','SAMEORIGIN');
-  if(route==='/health'&&req.method==='GET'){res.setHeader('Access-Control-Allow-Origin','*');return json(res,{app:'english-learning-studio',api:1,version:'5.36',storage:pool?'postgres':'local'})}
+  if(route==='/health'&&req.method==='GET'){res.setHeader('Access-Control-Allow-Origin','*');return json(res,{app:'english-learning-studio',api:1,version:'5.37',storage:pool?'postgres':'local'})}
   if(route==='/'&&req.method==='GET')return reply(res,200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'},fs.readFileSync(path.join(__dirname,'public',staticFiles[route])));
   if(!route.startsWith('/api/')&&!Object.hasOwn(staticFiles,route))fail('Nicht gefunden.',404);
   if(route.startsWith('/api/')&&req.headers['x-studio-storage']!=='1')fail('Ungültige Anfrage.',403);
@@ -133,4 +154,5 @@ const server=http.createServer(async(req,res)=>{
 });
 server.requestTimeout=30000;
 setInterval(()=>{const t=Date.now();for(const [k,v] of limits)if(t-v.t>60000)limits.delete(k)},60000).unref();
-initializeStorage().then(()=>server.listen(port,host,()=>console.log('Learning Studio 5.36: http://'+host+':'+port+' · '+(pool?'PostgreSQL':'lokaler Test')))).catch(()=>{console.error('Datenspeicher konnte nicht initialisiert werden. DATABASE_URL und Verbindung prüfen.');process.exit(1)});
+initializeStorage().then(()=>server.listen(port,host,()=>console.log('Learning Studio 5.37: http://'+host+':'+port+' · '+(pool?'PostgreSQL':'lokaler Test')))).catch(()=>{console.error('Datenspeicher konnte nicht initialisiert werden. DATABASE_URL und Verbindung prüfen.');process.exit(1)});
+
